@@ -29,6 +29,7 @@ const NameDeduplicator = () => {
   const [uniqueNames, setUniqueNames] = useState([]);
   const [filtered, setFiltered] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [manualCopy, setManualCopy] = useState(false);
   const [showNumbers, setShowNumbers] = useState(false);
   const [removeRepeated, setRemoveRepeated] = useState(false);
   const [shuffle, setShuffle] = useState(false);
@@ -118,12 +119,57 @@ const NameDeduplicator = () => {
         }
         return Math.floor(Math.random() * n);
       };
-      for (const arr of [result, inputList, dupList, lenList, repList, chrList]) {
+      const first = (n) => (Array.from(n.trim().toLowerCase())[0] || "");
+      // Shuffle, then spread: same starting letters are kept apart.
+      const spread = (arr) => {
         for (let i = arr.length - 1; i > 0; i--) {
           const j = rand(i + 1);
           [arr[i], arr[j]] = [arr[j], arr[i]];
         }
-      }
+        const buckets = new Map();
+        for (const n of arr) {
+          const k = first(n);
+          if (!buckets.has(k)) buckets.set(k, []);
+          buckets.get(k).push(n);
+        }
+        // Give each starting letter evenly spaced slots (with a little random jitter),
+        // so even a very common letter is spread across the whole list.
+        const slots = [];
+        for (const items of buckets.values()) {
+          const c = items.length;
+          const phase = rand(1000) / 1000;
+          items.forEach((n, i) => {
+            const jitter = 0.5 + (rand(1000) / 1000 - 0.5) * 0.5;
+            slots.push({ n, k: first(n), pos: (i + (i === 0 ? phase : jitter)) / c });
+          });
+        }
+        slots.sort((x, y) => x.pos - y.pos);
+        const out = slots.map((s) => s.n);
+        const ks = slots.map((s) => s.k);
+        // Repair pass: if two neighbours still share a letter, swap one with a nearby name.
+        for (let pass = 0; pass < 3; pass++) {
+          for (let i = 1; i < out.length; i++) {
+            if (ks[i] !== ks[i - 1]) continue;
+            for (let d = 1; d <= 12; d++) {
+              let done = false;
+              for (const j of [i + d, i - d]) {
+                if (j < 0 || j >= out.length || ks[j] === ks[i]) continue;
+                const okAt = (idx, k) => (idx <= 0 || ks[idx - 1] !== k) && (idx >= out.length - 1 || ks[idx + 1] !== k);
+                // temporarily swap and test both positions
+                [out[i], out[j]] = [out[j], out[i]];
+                [ks[i], ks[j]] = [ks[j], ks[i]];
+                if (okAt(i, ks[i]) && okAt(j, ks[j])) { done = true; break; }
+                [out[i], out[j]] = [out[j], out[i]];
+                [ks[i], ks[j]] = [ks[j], ks[i]];
+              }
+              if (done) break;
+            }
+          }
+        }
+        arr.length = 0;
+        for (const n of out) arr.push(n);
+      };
+      for (const arr of [result, inputList, dupList, lenList, repList, chrList]) spread(arr);
     }
 
     let finalResult = result;
@@ -140,12 +186,62 @@ const NameDeduplicator = () => {
         return Math.floor(Math.random() * n);
       };
       const used = new Set();
+      // Numbers are picked from ranges ("bands") that take turns in random order,
+      // so low, middle and high numbers are mixed evenly and neighbours never look alike.
+      const range = hi - lo + 1;
+      const nb = Math.min(10, range);
+      const bands = [];
+      for (let b = 0; b < nb; b++) {
+        bands.push([lo + Math.floor((range * b) / nb), lo + Math.floor((range * (b + 1)) / nb) - 1]);
+      }
+      let bag = [];
+      let lastBand = -9;
+      const refill = () => {
+        let order = bands.map((_, i) => i);
+        for (let t = 0; t < 30; t++) {
+          for (let i = order.length - 1; i > 0; i--) {
+            const j = rnd(i + 1);
+            [order[i], order[j]] = [order[j], order[i]];
+          }
+          if (nb < 3 || Math.abs(order[0] - lastBand) >= 2) break;
+        }
+        bag = order;
+      };
+      const recent = [];
+      const win = Math.min(30, Math.floor(range / 3));
+      const lastDigit = (n) => n % 10;
+      const allSame = (n) => d >= 2 && /^(\d)\1+$/.test(String(n));
+      const ok = (n, level) => {
+        const last2 = recent.slice(-2);
+        if (recent.slice(-win).includes(n) && level < 4) return false;
+        if (level < 3 && allSame(n)) return false;
+        if (level < 2 && last2.some((m) => lastDigit(m) === lastDigit(n))) return false;
+        if (level < 1 && recent.length && Math.abs(recent[recent.length - 1] - n) < Math.max(2, range / 10)) return false;
+        return true;
+      };
       finalResult = result.map((name) => {
         const base = name.toLowerCase().replace(/\s+/g, "");
         let out = "";
         for (let t = 0; t < 50; t++) {
-          out = base + String(lo + rnd(hi - lo + 1)).padStart(d, "0");
-          if (!used.has(out)) break;
+          if (bag.length === 0) refill();
+          const bi = bag[0];
+          const [bl, bh] = bands[bi];
+          let num = bl + rnd(bh - bl + 1);
+          let found = false;
+          for (let level = 0; level <= 4 && !found; level++) {
+            for (let k = 0; k < 30; k++) {
+              const c = bl + rnd(bh - bl + 1);
+              if (ok(c, level) && !used.has(base + String(c).padStart(d, "0"))) { num = c; found = true; break; }
+            }
+          }
+          out = base + String(num).padStart(d, "0");
+          if (!used.has(out)) {
+            bag.shift();
+            lastBand = bi;
+            recent.push(num);
+            if (recent.length > 60) recent.shift();
+            break;
+          }
         }
         used.add(out);
         return out;
@@ -157,6 +253,7 @@ const NameDeduplicator = () => {
     setView("unique");
     setSaveMsg("");
     setFiltered(true);
+    setManualCopy(false);
     setStats({ total: lines.length, unique: finalResult.length, removedDup, removedLen, removedRep, repOn: removeRepeated, removedChr, chrOn: blocked.size > 0 });
   };
 
@@ -178,6 +275,7 @@ const NameDeduplicator = () => {
     setLists({ input: [], unique: [], dup: [], len: [], rep: [], chr: [] });
     setView("unique");
     setCopied(false);
+    setManualCopy(false);
   };
 
   const current = filtered ? lists[view] || [] : [];
@@ -186,9 +284,61 @@ const NameDeduplicator = () => {
   const getResultText = () =>
     current.map((name, i) => (showNumbers ? `${i + 1}. ${name}` : name)).join("\n");
 
+  // iPhone / iPad (iPadOS reports itself as a Mac with a touch screen).
+  const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
+  const showCopied = () => {
+    setManualCopy(false);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  // Must run directly inside the tap: iOS blocks copying once the tap has ended.
+  const copyIOS = (text) => {
+    let wrote = false;
+    const onCopy = (e) => {
+      if (!e.clipboardData) return;
+      e.clipboardData.setData("text/plain", text);
+      e.preventDefault();
+      wrote = true;
+    };
+    const el = document.createElement("textarea");
+    el.value = text;
+    el.readOnly = true;
+    el.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;padding:0;border:0;opacity:0.01;font-size:16px";
+    let ok = false;
+    try {
+      // The Download sheet can leave the page without focus, so take it back first.
+      window.focus();
+      document.body.appendChild(el);
+      el.focus({ preventScroll: true });
+      el.select();
+      el.setSelectionRange(0, text.length);
+      document.addEventListener("copy", onCopy, true);
+      ok = document.execCommand("copy");
+    } catch (_) {}
+    document.removeEventListener("copy", onCopy, true);
+    el.remove();
+    return ok || wrote;
+  };
+
   const handleCopy = () => {
     if (!current.length) return;
     const text = getResultText();
+
+    if (isIOS) {
+      const copiedNow = copyIOS(text);
+      if (copiedNow) showCopied();
+      // Also try the modern clipboard; if both fail, show a box to copy by hand.
+      const failed = () => { if (!copiedNow) setManualCopy(true); };
+      try {
+        navigator.clipboard.writeText(text).then(showCopied, failed);
+      } catch (_) {
+        failed();
+      }
+      return;
+    }
 
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(() => {
@@ -329,7 +479,7 @@ const NameDeduplicator = () => {
                 className="mt-0.5 w-5 h-5 accent-purple-500 flex-shrink-0" />
               <span>
                 <span className="text-white text-sm font-semibold block">Random order</span>
-                <span className="text-white/50 text-xs block mt-0.5">Shuffles every result list (Unique, Input, Duplicates, By Length, By Character, Doubled Char) into a new random order each time you tap Filter Names. Names stay the same. Unchecked keeps the original order.</span>
+                <span className="text-white/50 text-xs block mt-0.5">Shuffles every result list (Unique, Input, Duplicates, By Length, By Character, Doubled Char) into a new random order each time you tap Filter Names, keeping names with the same starting letter apart. Names stay the same. Unchecked keeps the original order.</span>
               </span>
             </label>
 
@@ -339,7 +489,7 @@ const NameDeduplicator = () => {
                   className="mt-0.5 w-5 h-5 accent-purple-500 flex-shrink-0" />
                 <span>
                   <span className="text-white text-sm font-semibold block">Add random number</span>
-                  <span className="text-white/50 text-xs block mt-0.5">Turns “Yan Sopanha” into “yansopanha74”: lowercase, spaces removed, random number added. New numbers each time you tap Filter Names.</span>
+                  <span className="text-white/50 text-xs block mt-0.5">Turns “Yan Sopanha” into “yansopanha74”: lowercase, spaces removed, random number added. Numbers are mixed evenly from low to high and spread apart. New numbers each time you tap Filter Names.</span>
                 </span>
               </label>
               {addNumber && (
@@ -445,6 +595,15 @@ const NameDeduplicator = () => {
                 </div>
               )}
             </div>
+
+            {manualCopy && current.length > 0 && (
+              <div className="mt-4">
+                <p className="text-yellow-200 text-xs mb-1" role="status">Copy was blocked. Tap inside the box, then choose Copy.</p>
+                <textarea readOnly value={getResultText()}
+                  onFocus={(e) => e.target.setSelectionRange(0, e.target.value.length)}
+                  className="w-full h-24 bg-white/5 border-2 border-white/20 rounded-xl p-3 text-white font-mono text-base focus:outline-none focus:border-purple-400" />
+              </div>
+            )}
 
             {filtered && current.length > 0 && (
               <div className="mt-4 flex flex-col sm:flex-row gap-3">

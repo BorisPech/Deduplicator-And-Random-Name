@@ -1,0 +1,474 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Name Deduplicator</title>
+<meta name="claude:search" content="A name list cleaner that removes duplicate names from a pasted numbered list. It strips leading numbers, filters names by minimum and maximum character length, can drop names containing a doubled letter like “hh” or any characters you list, can shuffle the result into random order, can turn each name into a lowercase username with a random number of a chosen length, shows counts of removed entries that you can tap to view each list, and lets you copy the result or download it as a .txt file, with or without numbering. Purple-blue gradient interface with two glass panels, input and output.">
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#1e1b4b}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--bg:#1e1b4b;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#1e1b4b}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg)}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useRef, useEffect } = React;
+
+const NameDeduplicator = () => {
+  const [input, setInput] = useState("");
+  const [minLength, setMinLength] = useState("");
+  const [maxLength, setMaxLength] = useState("");
+  const [uniqueNames, setUniqueNames] = useState([]);
+  const [filtered, setFiltered] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [showNumbers, setShowNumbers] = useState(false);
+  const [removeRepeated, setRemoveRepeated] = useState(false);
+  const [shuffle, setShuffle] = useState(false);
+  const [addNumber, setAddNumber] = useState(false);
+  const [numDigits, setNumDigits] = useState("2");
+  const [excludeChars, setExcludeChars] = useState("");
+  const [downloads, setDownloads] = useState(null);
+  const [txtName, setTxtName] = useState("Unique Names");
+  const [saveMsg, setSaveMsg] = useState("");
+
+  useEffect(() => {
+    let on = true;
+    try {
+      const p = window.claude && window.claude.use ? window.claude.use("downloads") : null;
+      if (p) p.then((d) => { if (on) setDownloads(d); }).catch(() => {});
+    } catch (_) {}
+    return () => { on = false; };
+  }, []);
+  const [lists, setLists] = useState({ input: [], unique: [], dup: [], len: [], rep: [], chr: [] });
+  const [view, setView] = useState("unique");
+  const [stats, setStats] = useState(null);
+  const hiddenTextRef = useRef(null);
+  const fileInputRef = useRef(null);
+  const [fileName, setFileName] = useState("");
+
+  const handleFileOpen = async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      setInput(text.replace(/\r\n?/g, "\n"));
+      setFileName(file.name);
+      setTxtName(file.name.replace(/\.txt$/i, ""));
+    } catch (_) {}
+    e.target.value = "";
+  };
+
+  const parseName = (line) => {
+    return line.replace(/^\d+[\.\)\s]+/, "").trim();
+  };
+
+  const handleFilter = () => {
+    if (!input.trim()) return;
+    const lines = input.split("\n").map((l) => l.trim()).filter((l) => l.length > 0);
+    const min = minLength ? parseInt(minLength) : 0;
+    const max = maxLength ? parseInt(maxLength) : Infinity;
+    const seen = new Set();
+    const seenAll = new Set();
+    const result = [];
+    let removedDup = 0;
+    let removedLen = 0;
+    let removedRep = 0;
+    let removedChr = 0;
+    const blocked = new Set(Array.from(excludeChars.replace(/[\s,]/g, "").toLowerCase()));
+
+    const inputList = [], dupList = [], lenList = [], repList = [], chrList = [];
+    for (const line of lines) {
+      const name = parseName(line);
+      inputList.push(name || line);
+      if (!name) continue;
+      const nameNoSpaces = name.replace(/\s/g, "");
+      const key = name.toLowerCase();
+      const isDup = seenAll.has(key);
+      seenAll.add(key);
+      const badLen = nameNoSpaces.length < min || nameNoSpaces.length > max;
+      const badChr = blocked.size > 0 && Array.from(name.toLowerCase()).some((c) => blocked.has(c));
+      const dblRe = /([^\s\d])\1/iu;
+      // When "Add random number" is on, spaces are removed to build the username,
+      // so letters that touch across the space (Nil Layhong -> nillayhong) also count as doubled.
+      const badRep = removeRepeated && (dblRe.test(name) || (addNumber && dblRe.test(nameNoSpaces)));
+      if (isDup) { removedDup++; dupList.push(name); }
+      if (badLen) { removedLen++; lenList.push(name); }
+      if (badChr) { removedChr++; chrList.push(name); }
+      if (badRep) { removedRep++; repList.push(name); }
+      if (badLen || badChr || badRep) continue;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push(name);
+    }
+
+    if (shuffle) {
+      const rand = (n) => {
+        if (window.crypto && window.crypto.getRandomValues) {
+          const a = new Uint32Array(1);
+          window.crypto.getRandomValues(a);
+          return a[0] % n;
+        }
+        return Math.floor(Math.random() * n);
+      };
+      for (const arr of [result, inputList, dupList, lenList, repList, chrList]) {
+        for (let i = arr.length - 1; i > 0; i--) {
+          const j = rand(i + 1);
+          [arr[i], arr[j]] = [arr[j], arr[i]];
+        }
+      }
+    }
+
+    let finalResult = result;
+    if (addNumber) {
+      const d = Math.min(Math.max(parseInt(numDigits) || 2, 1), 9);
+      const lo = d <= 2 ? 1 : Math.pow(10, d - 1);
+      const hi = Math.pow(10, d) - 1;
+      const rnd = (n) => {
+        if (window.crypto && window.crypto.getRandomValues) {
+          const a = new Uint32Array(1);
+          window.crypto.getRandomValues(a);
+          return a[0] % n;
+        }
+        return Math.floor(Math.random() * n);
+      };
+      const used = new Set();
+      finalResult = result.map((name) => {
+        const base = name.toLowerCase().replace(/\s+/g, "");
+        let out = "";
+        for (let t = 0; t < 50; t++) {
+          out = base + String(lo + rnd(hi - lo + 1)).padStart(d, "0");
+          if (!used.has(out)) break;
+        }
+        used.add(out);
+        return out;
+      });
+    }
+
+    setUniqueNames(finalResult);
+    setLists({ input: inputList, unique: finalResult, dup: dupList, len: lenList, rep: repList, chr: chrList });
+    setView("unique");
+    setSaveMsg("");
+    setFiltered(true);
+    setStats({ total: lines.length, unique: finalResult.length, removedDup, removedLen, removedRep, repOn: removeRepeated, removedChr, chrOn: blocked.size > 0 });
+  };
+
+  const handleReset = () => {
+    setInput("");
+    setFileName("");
+    setMinLength("");
+    setMaxLength("");
+    setRemoveRepeated(false);
+    setShuffle(false);
+    setAddNumber(false);
+    setNumDigits("2");
+    setExcludeChars("");
+    setTxtName("Unique Names");
+    setSaveMsg("");
+    setUniqueNames([]);
+    setFiltered(false);
+    setStats(null);
+    setLists({ input: [], unique: [], dup: [], len: [], rep: [], chr: [] });
+    setView("unique");
+    setCopied(false);
+  };
+
+  const current = filtered ? lists[view] || [] : [];
+  const viewLabels = { input: "Input Names", unique: "Unique Names", dup: "Duplicate Names", len: "Removed by Length", rep: "Doubled Char Names", chr: "Removed by Character" };
+
+  const getResultText = () =>
+    current.map((name, i) => (showNumbers ? `${i + 1}. ${name}` : name)).join("\n");
+
+  const handleCopy = () => {
+    if (!current.length) return;
+    const text = getResultText();
+
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      }).catch(() => fallbackCopy(text));
+    } else {
+      fallbackCopy(text);
+    }
+  };
+
+  const fallbackCopy = (text) => {
+    const el = hiddenTextRef.current;
+    if (!el) return;
+    el.value = text;
+    el.style.display = "block";
+    el.focus();
+    el.select();
+    try {
+      const ok = document.execCommand("copy");
+      if (ok) { setCopied(true); setTimeout(() => setCopied(false), 2000); }
+    } catch (_) {}
+    el.style.display = "none";
+  };
+
+  const handleDownload = async () => {
+    if (!current.length) return;
+    const base = (txtName.trim() || (fileName ? fileName.replace(/\.txt$/i, "") : "Unique Names")).replace(/\.txt$/i, "");
+    const filename = `${base}.txt`;
+    setSaveMsg("");
+    if (!downloads) {
+      try {
+        const blob = new Blob([getResultText() + "\n"], { type: "text/plain;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setSaveMsg(`Saved as ${filename} · ${current.length} names`);
+      } catch (_) {
+        setSaveMsg("Download isn’t available here. Use Copy instead.");
+      }
+      return;
+    }
+    try {
+      await downloads.save({ filename, data: getResultText() + "\n" });
+      setSaveMsg(`Saved as ${filename} · ${current.length} names`);
+    } catch (err) {
+      const code = err && err.code;
+      if (code === "declined") setSaveMsg("Download cancelled.");
+      else if (code === "rate_limited") setSaveMsg("Wait a moment, then tap Download again.");
+      else if (code === "host_unavailable") setSaveMsg("This app can’t save files. Open the page in a browser to download.");
+      else setSaveMsg("Download isn’t available here. Use Copy instead.");
+    }
+  };
+
+  const displayLines = current.map((name, i) =>
+    showNumbers ? `${i + 1}. ${name}` : name
+  );
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-purple-900 via-blue-900 to-indigo-900 px-4 py-6 sm:px-8 sm:py-10">
+      <textarea ref={hiddenTextRef} readOnly style={{ display: "none", position: "fixed", top: 0, left: 0, opacity: 0 }} aria-hidden="true" />
+
+      <div className="max-w-3xl mx-auto w-full">
+        <div className="text-center mb-6 sm:mb-8">
+          <h1 className="text-3xl sm:text-4xl md:text-5xl font-bold text-white mb-2 sm:mb-3 tracking-tight">Name Deduplicator</h1>
+          <p className="text-blue-200 text-base sm:text-lg">Remove duplicate names instantly</p>
+        </div>
+
+        <div className="grid grid-cols-1 gap-5 sm:gap-6">
+          <div className="bg-white/10 backdrop-blur-lg rounded-2xl p-4 sm:p-6 shadow-2xl border border-white/20">
+            <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
+              <h2 className="text-xl sm:text-2xl font-semibold text-white flex items-center gap-2">
+                <span className="w-8 h-8 bg-purple-500 rounded-lg flex items-center justify-center text-sm font-bold">1</span>
+                Input Names
+              </h2>
+              <input ref={fileInputRef} type="file" accept=".txt,text/plain" onChange={handleFileOpen} className="hidden" />
+              <button onClick={() => fileInputRef.current && fileInputRef.current.click()}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-semibold transition-all border bg-white/10 border-white/20 text-white hover:bg-white/20">
+                <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="17 8 12 3 7 8" /><line x1="12" y1="3" x2="12" y2="15" /></svg>
+                Open .txt
+              </button>
+            </div>
+            {fileName && <p className="text-white/50 text-xs -mt-2 mb-2">Loaded: {fileName}</p>}
+
+            <textarea
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              placeholder={"1. Sok Srey\n189. Houn Sreylen\n193. Pouth Darit\n..."}
+              className="w-full h-52 bg-white/5 border-2 border-white/20 rounded-xl p-4 text-white placeholder-white/40 focus:outline-none focus:border-purple-400 transition-all resize-y font-mono text-base sm:text-sm"
+            />
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-4 mb-5">
+            <div>
+              <label className="text-white text-sm font-semibold mb-2 block">
+                Min Character Length <span className="text-white/50 font-normal">(optional)</span>
+              </label>
+              <input type="number" min="1" value={minLength} onChange={(e) => setMinLength(e.target.value)} placeholder="e.g., 3"
+                className="w-full bg-white/5 border-2 border-white/20 rounded-xl p-3 text-white placeholder-white/40 focus:outline-none focus:border-purple-400 transition-all" />
+              <p className="text-white/50 text-xs mt-1">Names shorter than this will be removed (spaces not counted)</p>
+            </div>
+
+            <div>
+              <label className="text-white text-sm font-semibold mb-2 block">
+                Max Character Length <span className="text-white/50 font-normal">(optional)</span>
+              </label>
+              <input type="number" min="1" value={maxLength} onChange={(e) => setMaxLength(e.target.value)} placeholder="e.g., 20"
+                className="w-full bg-white/5 border-2 border-white/20 rounded-xl p-3 text-white placeholder-white/40 focus:outline-none focus:border-purple-400 transition-all" />
+              <p className="text-white/50 text-xs mt-1">Names longer than this will be removed (spaces not counted)</p>
+            </div>
+            </div>
+
+            <div className="mb-4">
+              <label className="text-white text-sm font-semibold mb-2 block">
+                Remove Characters <span className="text-white/50 font-normal">(optional)</span>
+              </label>
+              <input type="text" value={excludeChars} onChange={(e) => setExcludeChars(e.target.value)} placeholder="e.g., I l j"
+                autoCapitalize="off" autoCorrect="off" spellCheck={false}
+                className="w-full bg-white/5 border-2 border-white/20 rounded-xl p-3 text-white font-mono placeholder-white/40 focus:outline-none focus:border-purple-400 transition-all" />
+              <p className="text-white/50 text-xs mt-1">Names containing any of these letters or numbers will be removed. Separate with spaces. Upper and lower case are treated the same (I = i).</p>
+            </div>
+
+            <label className="flex items-start gap-3 mb-3 cursor-pointer select-none bg-white/5 border-2 border-white/20 rounded-xl p-3">
+              <input type="checkbox" checked={removeRepeated} onChange={(e) => setRemoveRepeated(e.target.checked)}
+                className="mt-0.5 w-5 h-5 accent-purple-500 flex-shrink-0" />
+              <span>
+                <span className="text-white text-sm font-semibold block">Remove names with a doubled character</span>
+                <span className="text-white/50 text-xs block mt-0.5">Example: “Kim Chhayly” is removed because of “hh”. Doubled numbers like “44” don’t count. Unchecked keeps these names.</span>
+              </span>
+            </label>
+
+            <label className="flex items-start gap-3 mb-3 cursor-pointer select-none bg-white/5 border-2 border-white/20 rounded-xl p-3">
+              <input type="checkbox" checked={shuffle} onChange={(e) => setShuffle(e.target.checked)}
+                className="mt-0.5 w-5 h-5 accent-purple-500 flex-shrink-0" />
+              <span>
+                <span className="text-white text-sm font-semibold block">Random order</span>
+                <span className="text-white/50 text-xs block mt-0.5">Shuffles every result list (Unique, Input, Duplicates, By Length, By Character, Doubled Char) into a new random order each time you tap Filter Names. Names stay the same. Unchecked keeps the original order.</span>
+              </span>
+            </label>
+
+            <div className="mb-5 bg-white/5 border-2 border-white/20 rounded-xl p-3">
+              <label className="flex items-start gap-3 cursor-pointer select-none">
+                <input type="checkbox" checked={addNumber} onChange={(e) => setAddNumber(e.target.checked)}
+                  className="mt-0.5 w-5 h-5 accent-purple-500 flex-shrink-0" />
+                <span>
+                  <span className="text-white text-sm font-semibold block">Add random number</span>
+                  <span className="text-white/50 text-xs block mt-0.5">Turns “Yan Sopanha” into “yansopanha74”: lowercase, spaces removed, random number added. New numbers each time you tap Filter Names.</span>
+                </span>
+              </label>
+              {addNumber && (
+                <div className="mt-3 pl-8">
+                  <label className="text-white text-sm font-semibold mb-2 block">Number length (digits)</label>
+                  <input type="number" min="1" max="9" inputMode="numeric" value={numDigits} onChange={(e) => setNumDigits(e.target.value)} placeholder="2"
+                    className="w-28 bg-white/5 border-2 border-white/20 rounded-xl p-3 text-white placeholder-white/40 focus:outline-none focus:border-purple-400 transition-all" />
+                  <p className="text-white/50 text-xs mt-1">
+                    {(() => {
+                      const d = Math.min(Math.max(parseInt(numDigits) || 2, 1), 9);
+                      const lo = d <= 2 ? 1 : Math.pow(10, d - 1);
+                      const hi = Math.pow(10, d) - 1;
+                      return `Numbers from ${String(lo).padStart(d, "0")} to ${hi}`;
+                    })()} · 2 = 01 to 99, 3 = 100 to 999
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <div className="flex gap-3">
+              <button onClick={handleFilter} disabled={!input.trim()}
+                className="flex-1 bg-gradient-to-r from-purple-500 to-pink-500 text-white px-6 py-3 rounded-xl font-semibold hover:from-purple-600 hover:to-pink-600 transition-all disabled:opacity-40 disabled:cursor-not-allowed shadow-lg flex items-center justify-center gap-2">
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" /></svg>
+                Filter Names
+              </button>
+              <button onClick={handleReset}
+                className="bg-white/10 text-white px-5 py-3 rounded-xl font-semibold hover:bg-white/20 transition-all border border-white/20 flex items-center gap-2">
+                <svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" /><path d="M3 3v5h5" /></svg>
+                Reset
+              </button>
+            </div>
+          </div>
+
+          <div className="bg-white/10 backdrop-blur-lg rounded-2xl p-4 sm:p-6 shadow-2xl border border-white/20">
+            <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
+              <h2 className="text-xl sm:text-2xl font-semibold text-white flex items-center gap-2">
+                <span className="w-8 h-8 bg-green-500 rounded-lg flex items-center justify-center text-sm font-bold">2</span>
+                {viewLabels[view]}
+                {filtered && (
+                  <span className="text-sm bg-green-500/30 text-green-200 px-2.5 py-0.5 rounded-full font-normal">{current.length}</span>
+                )}
+              </h2>
+
+              {filtered && current.length > 0 && (
+                <div className="flex items-center gap-3">
+                  <label className="flex items-center gap-2 cursor-pointer select-none">
+                    <div className="relative w-10 h-5 flex-shrink-0">
+                      <input type="checkbox" checked={showNumbers} onChange={(e) => setShowNumbers(e.target.checked)} className="sr-only" />
+                      <div className={`absolute inset-0 rounded-full transition-colors duration-200 ${showNumbers ? "bg-purple-500" : "bg-white/20"}`} />
+                      <div className={`absolute top-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform duration-200 ${showNumbers ? "translate-x-5" : "translate-x-0.5"}`} />
+                    </div>
+                    <span className="text-white/80 text-xs whitespace-nowrap">Show No.</span>
+                  </label>
+
+                  <button onClick={handleCopy}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-semibold transition-all border ${copied ? "bg-green-500 border-green-400 text-white" : "bg-white/10 border-white/20 text-white hover:bg-white/20"}`}>
+                    {copied ? (
+                      <><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12" /></svg>Copied!</>
+                    ) : (
+                      <><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>Copy</>
+                    )}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {stats && (
+              <div className={`grid grid-cols-2 gap-2 mb-4 ${["sm:grid-cols-4", "sm:grid-cols-5", "sm:grid-cols-6"][(stats.repOn ? 1 : 0) + (stats.chrOn ? 1 : 0)]}`}>
+                {[
+                  { key: "input", label: "Input", value: stats.total, color: "text-blue-300" },
+                  { key: "unique", label: "Unique", value: stats.unique, color: "text-green-300" },
+                  { key: "dup", label: "Duplicates", value: stats.removedDup, color: "text-yellow-300" },
+                  { key: "len", label: "By Length", value: stats.removedLen, color: "text-red-300" },
+                  ...(stats.chrOn ? [{ key: "chr", label: "By Character", value: stats.removedChr, color: "text-pink-300" }] : []),
+                  ...(stats.repOn ? [{ key: "rep", label: "Doubled Char", value: stats.removedRep, color: "text-orange-300" }] : []),
+                ].map(({ key, label, value, color }) => (
+                  <button key={key} type="button" onClick={() => setView(key)} aria-pressed={view === key}
+                    className={`rounded-xl p-2 text-center transition-all border-2 ${view === key ? "bg-white/20 border-white/60" : "bg-white/5 border-transparent hover:bg-white/10"}`}>
+                    <div className={`font-bold text-lg leading-none ${color}`}>{value}</div>
+                    <div className={`text-xs mt-1 ${view === key ? "text-white" : "text-white/50"}`}>{label}</div>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="bg-white/5 border-2 border-white/20 rounded-xl p-4 overflow-y-auto h-72 sm:h-96">
+              {!filtered ? (
+                <div className="h-full flex items-center justify-center text-white/40 text-center">
+                  <div>
+                    <svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className="mx-auto mb-3"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" /></svg>
+                    <p className="text-sm">Filtered names will appear here</p>
+                  </div>
+                </div>
+              ) : current.length === 0 ? (
+                <div className="h-full flex items-center justify-center text-white/40 text-center">
+                  <p className="text-sm">No names in this list</p>
+                </div>
+              ) : (
+                <div className="space-y-0.5">
+                  {displayLines.map((line, i) => (
+                    <div key={i} className="text-white/90 text-sm font-mono py-1 px-2 hover:bg-white/5 rounded-lg transition-colors">{line}</div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {filtered && current.length > 0 && (
+              <div className="mt-4 flex flex-col sm:flex-row gap-3">
+                <div className="flex flex-1 min-w-0 rounded-xl border-2 border-white/20 overflow-hidden focus-within:border-purple-400 transition-all">
+                  <input type="text" value={txtName} onChange={(e) => setTxtName(e.target.value)} placeholder="Unique Names" aria-label="File name"
+                    className="flex-1 min-w-0 bg-white/5 p-3 text-white placeholder-white/40 focus:outline-none" />
+                  <span className="bg-white/10 px-3 flex items-center text-white/60 font-mono text-sm">.txt</span>
+                </div>
+                <button onClick={handleDownload}
+                  className="bg-gradient-to-r from-green-500 to-emerald-600 text-white px-5 py-3 rounded-xl font-semibold hover:from-green-600 hover:to-emerald-700 transition-all shadow-lg flex items-center justify-center gap-2">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" /></svg>
+                  Download .txt
+                </button>
+              </div>
+            )}
+            {saveMsg && <p className="text-white/60 text-xs mt-2" role="status">{saveMsg}</p>}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+ReactDOM.createRoot(document.getElementById("root")).render(<NameDeduplicator />);
+</script>
+</body>
+</html>

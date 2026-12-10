@@ -29,6 +29,7 @@ const NameDeduplicator = () => {
   const [uniqueNames, setUniqueNames] = useState([]);
   const [filtered, setFiltered] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [manualCopy, setManualCopy] = useState(false);
   const [showNumbers, setShowNumbers] = useState(false);
   const [removeRepeated, setRemoveRepeated] = useState(false);
   const [shuffle, setShuffle] = useState(false);
@@ -252,6 +253,7 @@ const NameDeduplicator = () => {
     setView("unique");
     setSaveMsg("");
     setFiltered(true);
+    setManualCopy(false);
     setStats({ total: lines.length, unique: finalResult.length, removedDup, removedLen, removedRep, repOn: removeRepeated, removedChr, chrOn: blocked.size > 0 });
   };
 
@@ -273,6 +275,7 @@ const NameDeduplicator = () => {
     setLists({ input: [], unique: [], dup: [], len: [], rep: [], chr: [] });
     setView("unique");
     setCopied(false);
+    setManualCopy(false);
   };
 
   const current = filtered ? lists[view] || [] : [];
@@ -281,9 +284,61 @@ const NameDeduplicator = () => {
   const getResultText = () =>
     current.map((name, i) => (showNumbers ? `${i + 1}. ${name}` : name)).join("\n");
 
+  // iPhone / iPad (iPadOS reports itself as a Mac with a touch screen).
+  const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
+  const showCopied = () => {
+    setManualCopy(false);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  // Must run directly inside the tap: iOS blocks copying once the tap has ended.
+  const copyIOS = (text) => {
+    let wrote = false;
+    const onCopy = (e) => {
+      if (!e.clipboardData) return;
+      e.clipboardData.setData("text/plain", text);
+      e.preventDefault();
+      wrote = true;
+    };
+    const el = document.createElement("textarea");
+    el.value = text;
+    el.readOnly = true;
+    el.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;padding:0;border:0;opacity:0.01;font-size:16px";
+    let ok = false;
+    try {
+      // The Download sheet can leave the page without focus, so take it back first.
+      window.focus();
+      document.body.appendChild(el);
+      el.focus({ preventScroll: true });
+      el.select();
+      el.setSelectionRange(0, text.length);
+      document.addEventListener("copy", onCopy, true);
+      ok = document.execCommand("copy");
+    } catch (_) {}
+    document.removeEventListener("copy", onCopy, true);
+    el.remove();
+    return ok || wrote;
+  };
+
   const handleCopy = () => {
     if (!current.length) return;
     const text = getResultText();
+
+    if (isIOS) {
+      const copiedNow = copyIOS(text);
+      if (copiedNow) showCopied();
+      // Also try the modern clipboard; if both fail, show a box to copy by hand.
+      const failed = () => { if (!copiedNow) setManualCopy(true); };
+      try {
+        navigator.clipboard.writeText(text).then(showCopied, failed);
+      } catch (_) {
+        failed();
+      }
+      return;
+    }
 
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(() => {
@@ -540,6 +595,15 @@ const NameDeduplicator = () => {
                 </div>
               )}
             </div>
+
+            {manualCopy && current.length > 0 && (
+              <div className="mt-4">
+                <p className="text-yellow-200 text-xs mb-1" role="status">Copy was blocked. Tap inside the box, then choose Copy.</p>
+                <textarea readOnly value={getResultText()}
+                  onFocus={(e) => e.target.setSelectionRange(0, e.target.value.length)}
+                  className="w-full h-24 bg-white/5 border-2 border-white/20 rounded-xl p-3 text-white font-mono text-base focus:outline-none focus:border-purple-400" />
+              </div>
+            )}
 
             {filtered && current.length > 0 && (
               <div className="mt-4 flex flex-col sm:flex-row gap-3">
